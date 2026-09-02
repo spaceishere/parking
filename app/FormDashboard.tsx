@@ -50,7 +50,7 @@ import {
 type PeriodFilter = "all" | "7" | "30" | "90";
 type ChartDatum = { name: string; value: number };
 
-const MAX_FILE_SIZE = 25 * 1024 * 1024;
+const MAX_FILE_SIZE = 100 * 1024 * 1024;
 const PAGE_SIZE = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const CHART_COLORS = ["#0d6b45", "#1769aa", "#e0a800", "#b42318", "#4d7c6b", "#6d8797"];
@@ -320,7 +320,7 @@ export function FormDashboard({ onBack }: { onBack?: () => void }) {
       return;
     }
     if (file.size > MAX_FILE_SIZE) {
-      setError("Файлын хэмжээ 25 MB-аас их байна.");
+      setError("Файлын хэмжээ 100 MB-аас их байна.");
       return;
     }
     setIsReading(true);
@@ -379,7 +379,7 @@ export function FormDashboard({ onBack }: { onBack?: () => void }) {
             onDrop={handleDrop}
           >
             <span className="upload-icon" aria-hidden="true">{isReading ? <FileSpreadsheet size={30} /> : <UploadCloud size={30} />}</span>
-            <div><h2>{isReading ? "Хяналтын мэдээллийг уншиж байна..." : "Form Excel файлаа энд чирнэ үү"}</h2><p>XLSX эсвэл XLS · 25 MB хүртэл</p></div>
+            <div><h2>{isReading ? "Хяналтын мэдээллийг уншиж байна..." : "Form Excel файлаа энд чирнэ үү"}</h2><p>XLSX эсвэл XLS · 100 MB хүртэл</p></div>
             <button className="primary-button" type="button" disabled={isReading} onClick={() => inputRef.current?.click()}><FileUp size={18} />{isReading ? "Түр хүлээнэ үү" : "Файл сонгох"}</button>
           </div>
           {error && <div className="error-message" role="alert"><CircleAlert size={18} /><span>{error}</span><button type="button" onClick={() => setError("")} aria-label="Алдааг хаах"><X size={16} /></button></div>}

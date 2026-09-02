@@ -69,7 +69,7 @@ type FilterKey =
 type SortKey = "newest" | "duration" | "amount";
 type CustomerTypeFilter = "all" | "hourly" | "contract";
 
-const MAX_FILE_SIZE = 25 * 1024 * 1024;
+const MAX_FILE_SIZE = 100 * 1024 * 1024;
 const PAGE_SIZE = 50;
 const numberFormatter = new Intl.NumberFormat("mn-MN");
 const currencyFormatter = new Intl.NumberFormat("mn-MN", {
@@ -765,7 +765,7 @@ export function ExcelUploader({ onBack }: { onBack?: () => void }) {
       return;
     }
     if (selected.some((file) => file.size > MAX_FILE_SIZE)) {
-      setError("Нэг файлын хэмжээ 25 MB-аас их байна.");
+      setError("Нэг файлын хэмжээ 100 MB-аас их байна.");
       return;
     }
 
@@ -834,7 +834,7 @@ export function ExcelUploader({ onBack }: { onBack?: () => void }) {
             onDrop={handleDrop}
           >
             <span className="upload-icon" aria-hidden="true">{isReading ? <FileSpreadsheet size={30} /> : <UploadCloud size={30} />}</span>
-            <div><h2>{isReading ? "Тайланг уншиж байна..." : "2 Excel файлаа энд чирнэ үү"}</h2><p>XLSX эсвэл XLS · файл тус бүр 25 MB хүртэл</p></div>
+            <div><h2>{isReading ? "Тайланг уншиж байна..." : "2 Excel файлаа энд чирнэ үү"}</h2><p>XLSX эсвэл XLS · файл тус бүр 100 MB хүртэл</p></div>
             <button className="primary-button" type="button" disabled={isReading} onClick={() => inputRef.current?.click()}><FileUp size={18} />{isReading ? "Түр хүлээнэ үү" : "Файл сонгох"}</button>
           </div>
           <div className="report-slots">
