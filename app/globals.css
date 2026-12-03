@@ -1542,6 +1542,15 @@ tbody tr:hover td {
   height: 250px;
 }
 
+.trend-scroll {
+  height: 100%;
+  overflow-x: auto;
+}
+
+.trend-plot {
+  height: 100%;
+}
+
 .pie-layout {
   height: 100%;
   display: grid;

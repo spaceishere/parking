@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import XLSX from "xlsx";
-import { attentionItems, formSummary, parseFormReportFile, workedFloors } from "../app/form-report-model.ts";
+import { attentionItems, formSummary, formTrend, mergeFormReports, parseFormReportFile, workedFloors } from "../app/form-report-model.ts";
 
 const headers = [
   "ID",
@@ -60,4 +60,32 @@ test("parses and summarizes a Forms control workbook", async () => {
     "Суултуур",
     "Угаалтуур, цорго",
   ]);
+});
+
+test("combines monthly uploads and shows every month across year boundaries", async () => {
+  async function monthReport(name, dates) {
+    const rows = dates.map((date, index) => [
+      index + 1, date, "", "", "", "", "Тийм", "Ажилтан А", "Үндсэн цэвэрлэгээ",
+      "1-р давхар", "Шал угаах;",
+    ]);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([headers, ...rows]), "Sheet1");
+    const bytes = XLSX.write(workbook, { type: "array", bookType: "xlsx" });
+    return parseFormReportFile(new File([bytes], name));
+  }
+
+  const early = await monthReport("early.xlsx", ["9/3/26 9:00 AM", new Date(2026, 9, 2, 9)]);
+  const late = await monthReport("late.xlsx", ["2026-12-04 09:00", "1/2/2027 09:00:00"]);
+  const report = mergeFormReports([late, early, early]);
+  assert.equal(report.records.length, 4);
+  assert.deepEqual(formTrend(report.records, report.startDate, report.endDate, "all"), {
+    monthly: true,
+    data: [
+      { name: "2026.09", value: 1 },
+      { name: "2026.10", value: 1 },
+      { name: "2026.11", value: 0 },
+      { name: "2026.12", value: 1 },
+      { name: "2027.01", value: 1 },
+    ],
+  });
 });

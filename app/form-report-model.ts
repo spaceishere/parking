@@ -62,6 +62,8 @@ export type FormSummary = {
 
 type XlsxApi = typeof import("xlsx");
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 const cleanText = (value: unknown) => String(value ?? "")
   .replace(/\u00a0/g, " ")
   .replace(/\s+/g, " ")
@@ -72,6 +74,10 @@ function normalized(value: unknown) {
 }
 
 function displayCell(XLSX: XlsxApi, cell?: CellObject) {
+  if (cell?.t === "d" && cell.v instanceof Date && Number.isFinite(cell.v.getTime())) {
+    const parts = [cell.v.getMonth() + 1, cell.v.getDate(), cell.v.getHours(), cell.v.getMinutes(), cell.v.getSeconds()].map((part) => String(part).padStart(2, "0"));
+    return cell.v.getFullYear() + "-" + parts[0] + "-" + parts[1] + " " + parts.slice(2).join(":");
+  }
   return cell ? cleanText(XLSX.utils.format_cell(cell)) : "";
 }
 
@@ -163,15 +169,85 @@ function splitTasks(value: string) {
 }
 
 function parseFormDate(value: string) {
-  const match = cleanText(value).match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+  const cleaned = cleanText(value);
+  const iso = cleaned.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T ](\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
+  const us = cleaned.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?(?:\s*(AM|PM))?$/i);
+  const match = iso ?? us;
   if (!match) return { timestamp: 0, dateKey: "" };
-  const yearValue = Number(match[3]);
+
+  const yearValue = Number(match[iso ? 1 : 3]);
   const year = yearValue < 100 ? 2000 + yearValue : yearValue;
-  const month = Number(match[1]);
-  const day = Number(match[2]);
-  const timestamp = Date.UTC(year, month - 1, day, Number(match[4]), Number(match[5]), Number(match[6] ?? 0));
-  const dateKey = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-  return { timestamp, dateKey };
+  const month = Number(match[iso ? 2 : 1]);
+  const day = Number(match[iso ? 3 : 2]);
+  const meridiem = match[7]?.toUpperCase();
+  const hourValue = Number(match[4] ?? 0);
+  const hour = meridiem ? hourValue % 12 + (meridiem === "PM" ? 12 : 0) : hourValue;
+  const date = new Date(Date.UTC(year, month - 1, day, hour, Number(match[5] ?? 0), Number(match[6] ?? 0)));
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) {
+    return { timestamp: 0, dateKey: "" };
+  }
+  return { timestamp: date.getTime(), dateKey: date.toISOString().slice(0, 10) };
+}
+
+
+export function mergeFormReports(reports: FormReport[]): FormReport | null {
+  const first = reports[0];
+  if (!first || reports.length === 1) return first ?? null;
+
+  const records: FormRecord[] = [];
+  const seen = new Set<string>();
+  let startDate = "";
+  let endDate = "";
+  let fileSize = 0;
+  for (const report of reports) {
+    fileSize += report.fileSize;
+    if (report.startDate && (!startDate || report.startDate < startDate)) startDate = report.startDate;
+    if (report.endDate > endDate) endDate = report.endDate;
+    const reportKeys = new Set<string>();
+    for (const record of report.records) {
+      const key = JSON.stringify(record.answers.map(({ label, value }) => [label, value]));
+      if (!seen.has(key)) records.push(record);
+      reportKeys.add(key);
+    }
+    for (const key of reportKeys) seen.add(key);
+  }
+
+  return { ...first, records, fileSize, startDate, endDate };
+}
+
+export function formTrend(records: FormRecord[], startDate: string, endDate: string, period: "all" | "7" | "30" | "90") {
+  const start = Date.parse(startDate);
+  const end = Date.parse(endDate);
+  const data: Array<{ name: string; value: number }> = [];
+  if (!Number.isFinite(start) || !Number.isFinite(end) || !records.some((record) => record.dateKey)) {
+    return { data, monthly: false };
+  }
+
+  const from = period === "all" ? start : Math.max(start, end - (Number(period) - 1) * DAY_MS);
+  const monthly = (end - from) / DAY_MS > 70;
+  const counts = new Map<string, number>();
+  for (const record of records) {
+    if (!record.dateKey) continue;
+    const key = monthly ? record.dateKey.slice(0, 7) : record.dateKey;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+
+  if (monthly) {
+    const month = new Date(from);
+    month.setUTCDate(1);
+    while (month.getTime() <= end) {
+      const key = month.toISOString().slice(0, 7);
+      data.push({ name: key.replace("-", "."), value: counts.get(key) ?? 0 });
+      month.setUTCMonth(month.getUTCMonth() + 1);
+    }
+  } else {
+    for (let day = from; day <= end; day += DAY_MS) {
+      const key = new Date(day).toISOString().slice(0, 10);
+      data.push({ name: key.slice(5).replace("-", "/"), value: counts.get(key) ?? 0 });
+    }
+  }
+
+  return { data, monthly };
 }
 
 export function attentionItems(record: FormRecord) {

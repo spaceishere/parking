@@ -40,6 +40,8 @@ import type { ChangeEvent, DragEvent, ReactNode } from "react";
 import {
   FormRecord,
   FormReport,
+  mergeFormReports,
+  formTrend,
   attentionItems,
   compareFloors,
   formSummary,
@@ -105,22 +107,6 @@ function ranked(values: string[], limit?: number): ChartDatum[] {
     .map(([name, value]) => ({ name, value }))
     .sort((a, b) => b.value - a.value || a.name.localeCompare(b.name));
   return typeof limit === "number" ? result.slice(0, limit) : result;
-}
-
-function trendData(records: FormRecord[]) {
-  const timestamps = records.map((record) => record.startedTimestamp).filter(Boolean);
-  const spanDays = timestamps.length ? (Math.max(...timestamps) - Math.min(...timestamps)) / DAY_MS : 0;
-  const monthly = spanDays > 70;
-  const counts = new Map<string, number>();
-  records.forEach((record) => {
-    if (!record.dateKey) return;
-    const key = monthly ? record.dateKey.slice(0, 7) : record.dateKey;
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  });
-  return [...counts.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([key, value]) => ({
-    name: monthly ? key.replace("-", ".") : key.slice(5).replace("-", "/"),
-    value,
-  }));
 }
 
 function FormMetric({
@@ -257,7 +243,8 @@ function FormRecordDrawer({ record, onClose }: { record: FormRecord; onClose: ()
 
 export function FormDashboard({ onBack }: { onBack?: () => void }) {
   const inputRef = useRef<HTMLInputElement>(null);
-  const [report, setReport] = useState<FormReport | null>(null);
+  const [reports, setReports] = useState<FormReport[]>([]);
+  const report = useMemo(() => mergeFormReports(reports), [reports]);
   const [isDragging, setIsDragging] = useState(false);
   const [isReading, setIsReading] = useState(false);
   const [error, setError] = useState("");
@@ -274,11 +261,11 @@ export function FormDashboard({ onBack }: { onBack?: () => void }) {
   const workers = useMemo(() => [...new Set(records.map((record) => record.worker))].sort(), [records]);
   const floors = useMemo(() => [...new Set(records.flatMap(workedFloors))].sort(compareFloors), [records]);
   const cleaningTypes = useMemo(() => [...new Set(records.map((record) => record.cleaningType))].sort(), [records]);
-  const latestTimestamp = useMemo(() => Math.max(...records.map((record) => record.startedTimestamp), 0), [records]);
+  const latestTimestamp = useMemo(() => records.reduce((latest, record) => Math.max(latest, record.startedTimestamp), 0), [records]);
 
   const filteredRecords = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
-    const cutoff = period === "all" ? 0 : latestTimestamp - (Number(period) - 1) * DAY_MS;
+    const cutoff = period === "all" ? 0 : (Math.floor(latestTimestamp / DAY_MS) - Number(period) + 1) * DAY_MS;
     return records.filter((record) => {
       if (cutoff && record.startedTimestamp < cutoff) return false;
       if (worker !== "all" && record.worker !== worker) return false;
@@ -299,7 +286,7 @@ export function FormDashboard({ onBack }: { onBack?: () => void }) {
   const cleaningTypeData = useMemo(() => ranked(filteredRecords.map((record) => record.cleaningType)), [filteredRecords]);
   const taskData = useMemo(() => ranked(filteredRecords.flatMap((record) => record.tasks), 10), [filteredRecords]);
   const issueData = useMemo(() => ranked(filteredRecords.flatMap(attentionItems)), [filteredRecords]);
-  const submissionsTrend = useMemo(() => trendData(filteredRecords), [filteredRecords]);
+  const submissionsTrend = useMemo(() => formTrend(filteredRecords, report?.startDate ?? "", report?.endDate ?? "", period), [filteredRecords, report, period]);
   const pageCount = Math.max(1, Math.ceil(filteredRecords.length / PAGE_SIZE));
   const safePage = Math.min(page, pageCount);
   const pageRows = filteredRecords.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
@@ -314,22 +301,27 @@ export function FormDashboard({ onBack }: { onBack?: () => void }) {
     setPage(1);
   };
 
-  const readFile = async (file?: File) => {
-    if (!file || !/\.xlsx?$/i.test(file.name)) {
-      setError("Өдөр тутмын хяналтын .xlsx эсвэл .xls файл сонгоно уу.");
-      return;
-    }
-    if (file.size > MAX_FILE_SIZE) {
-      setError("Файлын хэмжээ 100 MB-аас их байна.");
-      return;
-    }
+  const readFiles = async (files: FileList | null) => {
+    if (!files?.length || isReading) return;
     setIsReading(true);
     setError("");
     try {
-      setReport(await parseFormReportFile(file));
-      resetFilters();
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Файлыг уншиж чадсангүй.");
+      const accepted: FormReport[] = [];
+      const failures: string[] = [];
+      for (const file of Array.from(files)) {
+        try {
+          if (!/\.xlsx?$/i.test(file.name)) throw new Error("XLSX эсвэл XLS файл сонгоно уу.");
+          if (file.size > MAX_FILE_SIZE) throw new Error("Файлын хэмжээ 100 MB-аас их байна.");
+          accepted.push(await parseFormReportFile(file));
+        } catch (caught) {
+          failures.push(file.name + " — " + (caught instanceof Error ? caught.message : "Уншиж чадсангүй."));
+        }
+      }
+      if (accepted.length) {
+        setReports((current) => [...current, ...accepted]);
+        resetFilters();
+      }
+      if (failures.length) setError(failures.join(" · "));
     } finally {
       setIsReading(false);
       if (inputRef.current) inputRef.current.value = "";
@@ -337,13 +329,13 @@ export function FormDashboard({ onBack }: { onBack?: () => void }) {
   };
 
   const handleInput = (event: ChangeEvent<HTMLInputElement>) => {
-    void readFile(event.target.files?.[0]);
+    void readFiles(event.target.files);
   };
 
   const handleDrop = (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault();
     setIsDragging(false);
-    void readFile(event.dataTransfer.files?.[0]);
+    void readFiles(event.dataTransfer.files);
   };
 
   return (
@@ -356,12 +348,13 @@ export function FormDashboard({ onBack }: { onBack?: () => void }) {
         {report ? (
           <div className="topbar-actions">
             <span className="period-label"><CalendarDays size={15} />{formatDateKey(report.startDate)} – {formatDateKey(report.endDate)}</span>
-            <button className="secondary-button" type="button" onClick={() => inputRef.current?.click()}><RotateCcw size={16} />Файл солих</button>
+            <button className="secondary-button" type="button" disabled={isReading} onClick={() => inputRef.current?.click()}><FileUp size={16} />Файл нэмэх</button>
+            <button className="secondary-button" type="button" disabled={isReading} onClick={() => { setReports([]); setSelectedRecord(null); setError(""); resetFilters(); }}><RotateCcw size={16} />Цэвэрлэх</button>
           </div>
         ) : (
           <div className="local-badge"><LockKeyhole size={15} />Файл төхөөрөмж дээр уншигдана</div>
         )}
-        <input ref={inputRef} className="file-input" type="file" accept=".xlsx,.xls" onChange={handleInput} aria-label="Өдөр тутмын хяналтын тайлан сонгох" />
+        <input ref={inputRef} className="file-input" type="file" accept=".xlsx,.xls" multiple onChange={handleInput} aria-label="Өдөр тутмын хяналтын тайлан сонгох" />
       </header>
 
       {!report ? (
@@ -369,7 +362,7 @@ export function FormDashboard({ onBack }: { onBack?: () => void }) {
           <div className="upload-heading">
             <p className="eyebrow">FORM ТАЙЛАН ОРУУЛАХ</p>
             <h1>Өдөр тутмын хяналтаа шинжлэх</h1>
-            <p>Microsoft Forms-оос татсан хяналтын Excel файлаа сонгоно.</p>
+            <p>Microsoft Forms-оос татсан нэг буюу хэд хэдэн Excel тайлан сонгоно.</p>
           </div>
           <div
             className={`upload-zone single-upload ${isDragging ? "dragging" : ""}`}
@@ -387,9 +380,11 @@ export function FormDashboard({ onBack }: { onBack?: () => void }) {
       ) : (
         <div className="dashboard form-dashboard" id="main">
           <div className="dashboard-heading">
-            <div><p className="eyebrow">{formatDateKey(report.startDate)} – {formatDateKey(report.endDate)}</p><h1>Өдөр тутмын хяналтын тайлан</h1><p>{report.fileName} · {formatFileSize(report.fileSize)}</p></div>
+            <div><p className="eyebrow">{formatDateKey(report.startDate)} – {formatDateKey(report.endDate)}</p><h1>Өдөр тутмын хяналтын тайлан</h1><p>{reports.length === 1 ? report.fileName : formatCount(reports.length) + " файл"} · {formatFileSize(report.fileSize)}</p></div>
             <span className="match-badge success"><Check size={16} />{formatCount(report.records.length)} мөр уншсан</span>
           </div>
+
+          {error && <div className="error-message" role="alert"><CircleAlert size={18} /><span>{error}</span><button type="button" onClick={() => setError("")} aria-label="Алдааг хаах"><X size={16} /></button></div>}
 
           <section className="form-filterbar" aria-label="Form тайлангийн шүүлтүүр">
             <label className="search-field">
@@ -436,16 +431,22 @@ export function FormDashboard({ onBack }: { onBack?: () => void }) {
           {filteredRecords.length > 0 ? (
             <section className="form-chart-grid">
               <ChartPanel eyebrow="ХУГАЦААНЫ ХАНДЛАГА" title="Бүртгэлийн тоо" className="wide-chart">
-                <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={submissionsTrend} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
-                    <defs><linearGradient id="submissionFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#0d6b45" stopOpacity={0.32} /><stop offset="100%" stopColor="#0d6b45" stopOpacity={0.03} /></linearGradient></defs>
-                    <CartesianGrid stroke="#e4eae6" vertical={false} />
-                    <XAxis dataKey="name" tick={{ fontSize: 10, fill: "#657169" }} tickLine={false} axisLine={false} minTickGap={24} />
-                    <YAxis allowDecimals={false} tick={{ fontSize: 10, fill: "#657169" }} tickLine={false} axisLine={false} />
-                    <Tooltip contentStyle={{ border: "1px solid #d9e0dc", borderRadius: 6, fontSize: 12 }} />
-                    <Area type="monotone" dataKey="value" name="Бүртгэл" stroke="#0d6b45" strokeWidth={2} fill="url(#submissionFill)" />
-                  </AreaChart>
-                </ResponsiveContainer>
+                {submissionsTrend.data.length > 0 ? (
+                  <div className="trend-scroll">
+                    <div className="trend-plot" style={submissionsTrend.monthly ? { minWidth: 84 + submissionsTrend.data.length * 64 } : undefined}>
+                      <ResponsiveContainer width="100%" height="100%">
+                        <AreaChart data={submissionsTrend.data} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
+                          <defs><linearGradient id="submissionFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#0d6b45" stopOpacity={0.32} /><stop offset="100%" stopColor="#0d6b45" stopOpacity={0.03} /></linearGradient></defs>
+                          <CartesianGrid stroke="#e4eae6" vertical={false} />
+                          <XAxis dataKey="name" tick={{ fontSize: 10, fill: "#657169" }} tickLine={false} axisLine={false} minTickGap={24} interval={submissionsTrend.monthly ? 0 : "preserveEnd"} padding={submissionsTrend.monthly ? { left: 30, right: 30 } : undefined} />
+                          <YAxis allowDecimals={false} tick={{ fontSize: 10, fill: "#657169" }} tickLine={false} axisLine={false} />
+                          <Tooltip contentStyle={{ border: "1px solid #d9e0dc", borderRadius: 6, fontSize: 12 }} />
+                          <Area type="monotone" dataKey="value" name="Бүртгэл" stroke="#0d6b45" strokeWidth={2} fill="url(#submissionFill)" dot={submissionsTrend.monthly || submissionsTrend.data.length === 1} />
+                        </AreaChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </div>
+                ) : <EmptyChart />}
               </ChartPanel>
 
               <ChartPanel eyebrow="АЖИЛТАН" title="Бүртгэлээр тэргүүлсэн ажилтан">
@@ -540,10 +541,10 @@ export function FormDashboard({ onBack }: { onBack?: () => void }) {
                 <table className="form-table">
                   <thead><tr><th>Огноо</th><th>Ажилтан</th><th>Давхар</th><th>Цэвэрлэгээний төрөл</th><th className="numeric">Хийсэн ажил</th><th>Нэмэлт давхар</th><th>ХАБЭА</th><th>Төлөв</th><th className="action-column"><span className="sr-only">Дэлгэрэнгүй</span></th></tr></thead>
                   <tbody>
-                    {pageRows.map((record) => {
+                    {pageRows.map((record, rowIndex) => {
                       const issues = attentionItems(record);
                       return (
-                        <tr key={`${record.id}-${record.sourceRow}`}>
+                        <tr key={`${safePage}-${rowIndex}`}>
                           <td>{formatDate(record.startedTimestamp, record.startedAt)}</td>
                           <td><button className="plate-button form-name-button" type="button" onClick={() => setSelectedRecord(record)}>{record.worker}</button></td>
                           <td>{record.floor}</td>
